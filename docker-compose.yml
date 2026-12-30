@@ -1,0 +1,83 @@
+# Local stack: the service, PostgreSQL and the mock identity provider.
+#
+#   docker compose up --build -d
+#   open http://localhost:8080
+#
+# To use Entra ID or Okta instead of the mock provider, put OIDC_ISSUER,
+# OIDC_CLIENT_ID, OIDC_CLIENT_SECRET and API_AUDIENCE in a .env file next
+# to this one (see .env.example and docs/). The mock provider keeps
+# running but is no longer used.
+
+name: gs-identity-service-go
+
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: gs-identity-service-go-compose-pg
+    environment:
+      POSTGRES_USER: identity
+      POSTGRES_PASSWORD: identity
+      POSTGRES_DB: identity
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U identity -d identity"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  mockidp:
+    # Same image as the app, which is the service that builds it; both
+    # binaries are in it. "never" stops compose from looking for this
+    # locally built tag in a registry.
+    image: gs-identity-service-go:local
+    pull_policy: never
+    container_name: gs-identity-service-go-idp
+    entrypoint: ["mockidp"]
+    environment:
+      MOCKIDP_LISTEN_ADDR: ":9090"
+      MOCKIDP_ISSUER: http://localhost:9090
+      MOCKIDP_APP_URL: http://localhost:8080
+    # Both published ports live here because the app container below shares
+    # this container's network namespace.
+    ports:
+      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:9090:9090"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:9090/.well-known/openid-configuration"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  app:
+    build: .
+    image: gs-identity-service-go:local
+    container_name: gs-identity-service-go-app
+    # An OIDC issuer URL has to be the same string for the browser and for
+    # the service: the browser is redirected to it, the service fetches
+    # discovery from it, and the "iss" claim must equal it. In two separate
+    # containers "localhost:9090" would mean different things to each. Sharing
+    # the provider's network namespace makes http://localhost:9090 reach the
+    # provider from inside this container as well as from the host.
+    network_mode: "service:mockidp"
+    depends_on:
+      db:
+        condition: service_healthy
+      mockidp:
+        condition: service_healthy
+    environment:
+      LISTEN_ADDR: ":8080"
+      BASE_URL: ${BASE_URL:-http://localhost:8080}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      LOG_FORMAT: ${LOG_FORMAT:-json}
+      OIDC_ISSUER: ${OIDC_ISSUER:-http://localhost:9090}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-identity-service}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-local-dev-client-secret}
+      OIDC_CLIENT_AUTH_METHOD: ${OIDC_CLIENT_AUTH_METHOD:-client_secret_basic}
+      OIDC_SCOPES: ${OIDC_SCOPES:-openid profile email}
+      API_AUDIENCE: ${API_AUDIENCE:-api://identity-service}
+      SCIM_BEARER_TOKEN: ${SCIM_BEARER_TOKEN:-local-dev-scim-token-change-me-please}
+      DATABASE_URL: postgres://identity:identity@db:5432/identity?sslmode=disable
+
+volumes:
+  pgdata:

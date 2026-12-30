@@ -1,0 +1,8 @@
+bin/
+bench/logs/
+bench/quick/
+.env
+.env.*
+.git/
+*.md
+docs/
